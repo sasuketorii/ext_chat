@@ -1,0 +1,289 @@
+/**
+ * Registration Mode – Content Script (IIFE)
+ *
+ * Injected via chrome.scripting.executeScript. On load it immediately enters
+ * the "SelectingInput" state so the user can pick an input element, then a
+ * submit button (or press Enter to skip). On confirmation the result is sent
+ * back to the background service-worker via REGISTRATION_COMPLETE.
+ *
+ * CSS is imported inline by Vite at build time.
+ */
+import './registration.css';
+
+import { Actions, RegistrationState, HIGHLIGHT_CLASS, OVERLAY_ID, STATUS_BAR_ID } from '../shared/constants';
+import type { RegistrationStateType } from '../shared/constants';
+import { generateSelector, detectInputKind, verifySelector } from '../shared/selector-generator';
+import { generateLabel } from '../shared/utils';
+import type { InputConfig, SubmitConfig } from '../types/profile';
+
+(function registrationMode() {
+  // -----------------------------------------------------------------------
+  // State
+  // -----------------------------------------------------------------------
+  let state: RegistrationStateType = RegistrationState.IDLE;
+  let selectedInput: InputConfig | null = null;
+  let highlightedElement: Element | null = null;
+
+  // DOM references (created on init)
+  let overlayEl: HTMLDivElement | null = null;
+  let statusBarEl: HTMLDivElement | null = null;
+
+  // -----------------------------------------------------------------------
+  // UI helpers
+  // -----------------------------------------------------------------------
+
+  function createOverlay(): void {
+    overlayEl = document.createElement('div');
+    overlayEl.id = OVERLAY_ID;
+    document.documentElement.appendChild(overlayEl);
+  }
+
+  function createStatusBar(text: string): void {
+    statusBarEl = document.createElement('div');
+    statusBarEl.id = STATUS_BAR_ID;
+
+    const span = document.createElement('span');
+    span.className = '__mtcb-status-text';
+    span.textContent = text;
+
+    const btn = document.createElement('button');
+    btn.className = '__mtcb-cancel-btn';
+    btn.textContent = 'キャンセル';
+    btn.addEventListener('click', cancel);
+
+    statusBarEl.appendChild(span);
+    statusBarEl.appendChild(btn);
+    document.documentElement.appendChild(statusBarEl);
+  }
+
+  function updateStatusText(text: string): void {
+    if (!statusBarEl) return;
+    const span = statusBarEl.querySelector('.__mtcb-status-text');
+    if (span) span.textContent = text;
+  }
+
+  function setHighlight(el: Element | null): void {
+    if (highlightedElement) {
+      highlightedElement.classList.remove(HIGHLIGHT_CLASS);
+    }
+    highlightedElement = el;
+    if (el) {
+      el.classList.add(HIGHLIGHT_CLASS);
+    }
+  }
+
+  // -----------------------------------------------------------------------
+  // State transitions
+  // -----------------------------------------------------------------------
+
+  function transitionTo(next: RegistrationStateType): void {
+    state = next;
+
+    switch (next) {
+      case RegistrationState.SELECTING_INPUT:
+        createOverlay();
+        createStatusBar('ステップ 1/2: 入力欄をクリックして選択してください');
+        break;
+      case RegistrationState.SELECTING_SUBMIT:
+        updateStatusText('ステップ 2/2: 送信ボタンをクリック（Enterキーでスキップ、Escでキャンセル）');
+        break;
+      case RegistrationState.CONFIRMED:
+        complete();
+        break;
+      case RegistrationState.CANCELLED:
+        cleanup();
+        break;
+      case RegistrationState.ERROR:
+        updateStatusText('エラーが発生しました。クリーンアップ中…');
+        setTimeout(cleanup, 1500);
+        break;
+      default:
+        break;
+    }
+  }
+
+  // -----------------------------------------------------------------------
+  // Event handlers
+  // -----------------------------------------------------------------------
+
+  function onMouseMove(e: MouseEvent): void {
+    if (
+      state !== RegistrationState.SELECTING_INPUT &&
+      state !== RegistrationState.SELECTING_SUBMIT
+    ) {
+      return;
+    }
+
+    const target = document.elementFromPoint(e.clientX, e.clientY);
+    if (!target || target === overlayEl || target === statusBarEl || statusBarEl?.contains(target)) {
+      setHighlight(null);
+      return;
+    }
+    setHighlight(target);
+  }
+
+  function onClick(e: MouseEvent): void {
+    if (
+      state !== RegistrationState.SELECTING_INPUT &&
+      state !== RegistrationState.SELECTING_SUBMIT
+    ) {
+      return;
+    }
+
+    // Allow clicks inside the status bar (e.g. cancel button)
+    if (statusBarEl?.contains(e.target as Node)) {
+      return;
+    }
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    const target = e.target as Element;
+
+    if (state === RegistrationState.SELECTING_INPUT) {
+      confirmInput(target);
+    } else if (state === RegistrationState.SELECTING_SUBMIT) {
+      confirmSubmitButton(target);
+    }
+  }
+
+  function onKeyDown(e: KeyboardEvent): void {
+    if (state === RegistrationState.SELECTING_SUBMIT) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        // Skip submit button selection – use Enter mode
+        const submitConfig: SubmitConfig = { mode: 'enter' };
+        confirmComplete(submitConfig);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        cancel();
+      }
+    } else if (state === RegistrationState.SELECTING_INPUT) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        cancel();
+      }
+    }
+  }
+
+  // -----------------------------------------------------------------------
+  // Confirmation logic
+  // -----------------------------------------------------------------------
+
+  function confirmInput(target: Element): void {
+    try {
+      const selector = generateSelector(target);
+      const kind = detectInputKind(target);
+
+      // Verify the generated selector resolves back to the element
+      const verified = verifySelector(selector);
+      if (!verified) {
+        transitionTo(RegistrationState.ERROR);
+        return;
+      }
+
+      selectedInput = {
+        primarySelector: selector,
+        kind,
+      };
+
+      setHighlight(null);
+      transitionTo(RegistrationState.SELECTING_SUBMIT);
+    } catch {
+      transitionTo(RegistrationState.ERROR);
+    }
+  }
+
+  function confirmSubmitButton(target: Element): void {
+    try {
+      const selector = generateSelector(target);
+      const verified = verifySelector(selector);
+      if (!verified) {
+        transitionTo(RegistrationState.ERROR);
+        return;
+      }
+
+      const submitConfig: SubmitConfig = {
+        mode: 'button',
+        buttonSelector: selector,
+      };
+
+      setHighlight(null);
+      confirmComplete(submitConfig);
+    } catch {
+      transitionTo(RegistrationState.ERROR);
+    }
+  }
+
+  function confirmComplete(submitConfig: SubmitConfig): void {
+    if (!selectedInput) {
+      transitionTo(RegistrationState.ERROR);
+      return;
+    }
+
+    setHighlight(null);
+
+    try {
+      chrome.runtime.sendMessage({
+        action: Actions.REGISTRATION_COMPLETE,
+        payload: {
+          url: location.href,
+          input: selectedInput,
+          submit: submitConfig,
+          label: generateLabel(location.href, document.title),
+        },
+      });
+      transitionTo(RegistrationState.CONFIRMED);
+    } catch {
+      transitionTo(RegistrationState.ERROR);
+    }
+  }
+
+  // -----------------------------------------------------------------------
+  // Completion / Cancellation / Cleanup
+  // -----------------------------------------------------------------------
+
+  function complete(): void {
+    cleanup();
+  }
+
+  function cancel(): void {
+    transitionTo(RegistrationState.CANCELLED);
+  }
+
+  function cleanup(): void {
+    // Remove event listeners
+    document.removeEventListener('click', onClick, true);
+    document.removeEventListener('mousemove', onMouseMove, true);
+    document.removeEventListener('keydown', onKeyDown, true);
+
+    // Remove highlight
+    setHighlight(null);
+
+    // Remove overlay
+    if (overlayEl) {
+      overlayEl.remove();
+      overlayEl = null;
+    }
+
+    // Remove status bar
+    if (statusBarEl) {
+      statusBarEl.remove();
+      statusBarEl = null;
+    }
+  }
+
+  // -----------------------------------------------------------------------
+  // Bootstrap
+  // -----------------------------------------------------------------------
+
+  document.addEventListener('click', onClick, { capture: true });
+  document.addEventListener('mousemove', onMouseMove, { capture: true });
+  document.addEventListener('keydown', onKeyDown, { capture: true });
+
+  // Injection = activation: immediately enter SelectingInput
+  transitionTo(RegistrationState.SELECTING_INPUT);
+})();

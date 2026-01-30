@@ -1,0 +1,65 @@
+/* =========================================================================
+ * Registration Mode – Overlay, Highlight & Status Bar
+ * All selectors use __mtcb- prefix for namespace isolation.
+ * ========================================================================= */
+
+/* --- Overlay ----------------------------------------------------------- */
+#__mtcb-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 2147483647;
+  pointer-events: none;
+  background: rgba(0, 0, 0, 0.15);
+}
+
+/* --- Status Bar -------------------------------------------------------- */
+#__mtcb-status-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 16px;
+  background: #1a1a2e;
+  color: #fff;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 14px;
+  box-sizing: border-box;
+  pointer-events: auto;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+#__mtcb-status-bar .__mtcb-status-text {
+  flex: 1;
+  user-select: none;
+}
+
+#__mtcb-status-bar .__mtcb-cancel-btn {
+  pointer-events: auto;
+  background: #e74c3c;
+  color: #fff;
+  border: none;
+  border-radius: 4px;
+  padding: 4px 12px;
+  font-size: 13px;
+  cursor: pointer;
+  margin-left: 12px;
+  transition: background 0.15s;
+}
+
+#__mtcb-status-bar .__mtcb-cancel-btn:hover {
+  background: #c0392b;
+}
+
+/* --- Highlight (applied to elements on hover) -------------------------- */
+.__mtcb-highlight {
+  outline: 3px solid #3498db !important;
+  outline-offset: 2px !important;
+  cursor: pointer !important;
+}

@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Multi-Tab Chat Broadcaster",
+  "version": "1.0.0",
+  "description": "Side Panelから1回の入力で、複数タブのチャット入力欄に同一テキストを反映・送信",
+  "permissions": ["sidePanel", "tabs", "storage", "scripting"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background/service-worker.js"
+  },
+  "side_panel": {
+    "default_path": "sidepanel/sidepanel.html"
+  },
+  "content_scripts": [],
+  "action": {
+    "default_title": "Multi-Tab Chat Broadcaster"
+  },
+  "icons": {
+    "16": "assets/icon16.png",
+    "48": "assets/icon48.png",
+    "128": "assets/icon128.png"
+  }
+}
