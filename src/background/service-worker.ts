@@ -119,10 +119,19 @@ chrome.runtime.onMessage.addListener(
         return true;
 
       case Actions.BROADCAST_SEND:
-        broadcastSend(message.payload.text, message.payload.targetProfileIds)
+        broadcastSend(message.payload.text, message.payload.targetProfileIds, message.payload.withSubmit ?? true)
           .then((result) => sendResponse(result))
           .catch((e) => {
             console.error('broadcastSend error:', e);
+            sendResponse({ total: 0, success: 0, failure: 1, results: [], error: String(e) });
+          });
+        return true;
+
+      case Actions.BROADCAST_CLEAR:
+        broadcastClear(message.payload.targetProfileIds)
+          .then((result) => sendResponse(result))
+          .catch((e) => {
+            console.error('broadcastClear error:', e);
             sendResponse({ total: 0, success: 0, failure: 1, results: [], error: String(e) });
           });
         return true;
@@ -187,6 +196,7 @@ function isRestrictedUrl(url: string | undefined): boolean {
 async function broadcastSend(
   text: string,
   targetProfileIds: string[],
+  withSubmit: boolean,
 ): Promise<BroadcastSendResponse> {
   const profiles = await getProfiles();
   const tabs = await getCurrentWindowTabs();
@@ -209,7 +219,7 @@ async function broadcastSend(
           return { profileId, tabId: tab.id!, ok: false, error: '権限外のURL' };
         }
         try {
-          const result = await sendToTab(tab.id!, profile, text);
+          const result = await sendToTab(tab.id!, profile, text, withSubmit);
           return { profileId, tabId: tab.id!, ...result };
         } catch (e) {
           return { profileId, tabId: tab.id!, ok: false, error: String(e) };
@@ -224,11 +234,82 @@ async function broadcastSend(
   return { total: results.length, success, failure, results };
 }
 
+// ---------------------------------------------------------------------------
+// Broadcast clear (一括クリア)
+// ---------------------------------------------------------------------------
+
+/** 選択されたプロファイルに対応するタブの入力欄を一括クリアする */
+async function broadcastClear(
+  targetProfileIds: string[],
+): Promise<BroadcastSendResponse> {
+  const profiles = await getProfiles();
+  const tabs = await getCurrentWindowTabs();
+
+  const tasks = targetProfileIds.flatMap((profileId) => {
+    const profile = profiles[profileId];
+    if (!profile) {
+      return [Promise.resolve({ profileId, tabId: -1, ok: false, error: 'プロファイル不明' })];
+    }
+
+    const matchingTabs = tabs.filter((t) => t.url && matchesUrl(t.url, profile.urlMatch));
+    if (matchingTabs.length === 0) {
+      return [Promise.resolve({ profileId, tabId: -1, ok: false, error: 'タブが見つからない' })];
+    }
+
+    return matchingTabs
+      .filter((tab) => tab.id !== undefined)
+      .map(async (tab) => {
+        if (isRestrictedUrl(tab.url)) {
+          return { profileId, tabId: tab.id!, ok: false, error: '権限外のURL' };
+        }
+        try {
+          const result = await clearTab(tab.id!, profile);
+          return { profileId, tabId: tab.id!, ...result };
+        } catch (e) {
+          return { profileId, tabId: tab.id!, ok: false, error: String(e) };
+        }
+      });
+  });
+
+  const results = await Promise.all(tasks);
+  const success = results.filter((r) => r.ok).length;
+  const failure = results.filter((r) => !r.ok).length;
+
+  return { total: results.length, success, failure, results };
+}
+
+/** 指定タブの入力欄をクリアする */
+async function clearTab(
+  tabId: number,
+  profile: Profile,
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['content/injector.js'],
+      world: 'ISOLATED' as chrome.scripting.ExecutionWorld,
+    });
+  } catch (e) {
+    return { ok: false, error: `スクリプト注入失敗: ${String(e)}` };
+  }
+
+  try {
+    const response = await chrome.tabs.sendMessage(tabId, {
+      action: Actions.CLEAR_INPUT,
+      payload: { input: profile.input },
+    });
+    return response;
+  } catch (e) {
+    return { ok: false, error: `メッセージ送信失敗: ${String(e)}` };
+  }
+}
+
 /** 指定タブに injector を注入し、テキスト入力 + 送信を実行する */
 async function sendToTab(
   tabId: number,
   profile: Profile,
   text: string,
+  withSubmit: boolean,
 ): Promise<{ ok: boolean; error?: string }> {
   // Inject the injector content script
   try {
@@ -249,6 +330,7 @@ async function sendToTab(
         text,
         input: profile.input,
         submit: profile.submit,
+        withSubmit,
       },
     });
     return response;

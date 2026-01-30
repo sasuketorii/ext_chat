@@ -23,7 +23,7 @@ export interface StartRegistrationResponse { success: boolean; error?: string; }
 
 export interface BroadcastSendMessage {
   action: 'BROADCAST_SEND';
-  payload: { text: string; targetProfileIds: string[]; };
+  payload: { text: string; targetProfileIds: string[]; withSubmit?: boolean; };
 }
 export interface BroadcastSendResponse {
   total: number;
@@ -46,14 +46,29 @@ export interface RegistrationCompleteMessage {
 
 export interface InjectAndSendMessage {
   action: 'INJECT_AND_SEND';
-  payload: { text: string; input: InputConfig; submit: SubmitConfig; };
+  payload: { text: string; input: InputConfig; submit: SubmitConfig; withSubmit?: boolean; };
 }
 export interface InjectAndSendResponse { ok: boolean; error?: string; }
+
+export interface BroadcastClearMessage {
+  action: 'BROADCAST_CLEAR';
+  payload: { targetProfileIds: string[] };
+}
+
+export interface ClearInputMessage {
+  action: 'CLEAR_INPUT';
+  payload: { input: InputConfig };
+}
+
+export interface ClearInputResponse {
+  ok: boolean;
+  error?: string;
+}
 
 export type MessageFromSidePanel =
   | GetTabsMessage | GetProfilesMessage | GetSelectionsMessage
   | SaveSelectionsMessage | StartRegistrationMessage
-  | BroadcastSendMessage | DeleteProfileMessage;
+  | BroadcastSendMessage | DeleteProfileMessage | BroadcastClearMessage;
 
 export type MessageFromContentScript = RegistrationCompleteMessage;
-export type MessageToContentScript = InjectAndSendMessage;
+export type MessageToContentScript = InjectAndSendMessage | ClearInputMessage;

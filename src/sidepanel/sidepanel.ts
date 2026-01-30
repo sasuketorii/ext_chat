@@ -23,12 +23,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
 async function init(): Promise<void> {
   const refreshBtn = document.getElementById('btn-refresh');
-  const messageInput = document.getElementById('message-input') as HTMLInputElement;
+  const reflectBtn = document.getElementById('btn-reflect');
+  const sendBtn = document.getElementById('btn-send');
+
+  const clearBtn = document.getElementById('btn-clear');
 
   refreshBtn?.addEventListener('click', () => refreshTabList());
-  messageInput?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.isComposing) handleSend();
-  });
+  clearBtn?.addEventListener('click', () => handleClear());
+  reflectBtn?.addEventListener('click', () => handleBroadcast(false));
+  sendBtn?.addEventListener('click', () => handleBroadcast(true));
 
   await refreshTabList();
 
@@ -275,7 +278,47 @@ async function startRegistration(tabId: number): Promise<void> {
 // Send
 // ---------------------------------------------------------------------------
 
-async function handleSend(): Promise<void> {
+async function handleClear(): Promise<void> {
+  if (sendState === SendState.SENDING) return;
+
+  if (currentSelections.length === 0) {
+    showStatus('クリア対象が選択されていません', 'error');
+    return;
+  }
+
+  sendState = SendState.SENDING;
+  updateSendUI();
+
+  try {
+    const response: BroadcastSendResponse = await chrome.runtime.sendMessage({
+      action: Actions.BROADCAST_CLEAR,
+      payload: { targetProfileIds: currentSelections },
+    });
+
+    sendState = SendState.DONE;
+    // サイドパネルの入力欄もクリア
+    const input = document.getElementById('message-input') as HTMLInputElement;
+    if (input) input.value = '';
+
+    if (response.failure > 0) {
+      showStatus(`クリア: 成功 ${response.success} / 失敗 ${response.failure}`, 'error');
+    } else {
+      showStatus(`クリア完了: ${response.success}件`, 'success');
+    }
+  } catch (err) {
+    sendState = SendState.ERROR;
+    showStatus(`クリアエラー: ${String(err)}`, 'error');
+  }
+
+  updateSendUI();
+
+  setTimeout(() => {
+    sendState = SendState.READY;
+    updateSendUI();
+  }, 3000);
+}
+
+async function handleBroadcast(withSubmit: boolean): Promise<void> {
   if (sendState === SendState.SENDING) return;
 
   const input = document.getElementById('message-input') as HTMLInputElement;
@@ -287,13 +330,22 @@ async function handleSend(): Promise<void> {
     return;
   }
 
+  // 送信時のみ確認ダイアログを表示
+  if (withSubmit) {
+    const targetLabels = currentSelections
+      .map((id) => currentProfiles[id]?.label || id)
+      .join(', ');
+    const confirmed = confirm(`以下の送信先に送信します:\n${targetLabels}\n\nよろしいですか？`);
+    if (!confirmed) return;
+  }
+
   sendState = SendState.SENDING;
   updateSendUI();
 
   try {
     const response: BroadcastSendResponse = await chrome.runtime.sendMessage({
       action: Actions.BROADCAST_SEND,
-      payload: { text, targetProfileIds: currentSelections },
+      payload: { text, targetProfileIds: currentSelections, withSubmit },
     });
 
     sendState = SendState.DONE;
@@ -314,14 +366,15 @@ async function handleSend(): Promise<void> {
         'error',
       );
     } else {
+      const actionLabel = withSubmit ? '送信' : '反映';
       showStatus(
-        `送信完了: 成功 ${response.success}件`,
+        `${actionLabel}完了: 成功 ${response.success}件`,
         'success',
       );
     }
   } catch (err) {
     sendState = SendState.ERROR;
-    showStatus(`送信エラー: ${String(err)}`, 'error');
+    showStatus(`エラー: ${String(err)}`, 'error');
   }
 
   updateSendUI();
@@ -355,21 +408,21 @@ function clearStatus(): void {
 
 function updateSendUI(): void {
   const input = document.getElementById('message-input') as HTMLInputElement;
-  if (!input) return;
+  const reflectBtn = document.getElementById('btn-reflect') as HTMLButtonElement;
+  const sendBtn = document.getElementById('btn-send') as HTMLButtonElement;
 
-  switch (sendState) {
-    case SendState.READY:
-      input.disabled = false;
-      clearStatus();
-      break;
-    case SendState.SENDING:
-      input.disabled = true;
-      showStatus('送信中...', 'info');
-      break;
-    case SendState.DONE:
-    case SendState.ERROR:
-      // Already shown by handleSend
-      input.disabled = true;
-      break;
+  const clearBtn = document.getElementById('btn-clear') as HTMLButtonElement;
+
+  const isSending = sendState === SendState.SENDING;
+  if (input) input.disabled = isSending || sendState === SendState.DONE || sendState === SendState.ERROR;
+  if (clearBtn) clearBtn.disabled = isSending;
+  if (reflectBtn) reflectBtn.disabled = isSending;
+  if (sendBtn) sendBtn.disabled = isSending;
+
+  if (sendState === SendState.SENDING) {
+    showStatus('処理中...', 'info');
+  } else if (sendState === SendState.READY) {
+    clearStatus();
+    if (input) input.disabled = false;
   }
 }

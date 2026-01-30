@@ -8,6 +8,8 @@ export const Actions = {
   DELETE_PROFILE: 'DELETE_PROFILE',
   REGISTRATION_COMPLETE: 'REGISTRATION_COMPLETE',
   INJECT_AND_SEND: 'INJECT_AND_SEND',
+  BROADCAST_CLEAR: 'BROADCAST_CLEAR',
+  CLEAR_INPUT: 'CLEAR_INPUT',
 } as const;
 
 export type ActionType = typeof Actions[keyof typeof Actions];

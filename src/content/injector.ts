@@ -34,6 +34,95 @@ function handleMessage(
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true; // keep sendResponse channel open for async
   }
+  if (message.action === Actions.CLEAR_INPUT) {
+    clearInput(message.payload)
+      .then((result) => sendResponse(result))
+      .catch((e) => sendResponse({ ok: false, error: String(e) }));
+    return true;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// DOM wait helper
+// ---------------------------------------------------------------------------
+
+async function waitForElement(selector: string, timeoutMs: number = 3000): Promise<Element | null> {
+  const existing = document.querySelector(selector);
+  if (existing) return existing;
+
+  return new Promise((resolve) => {
+    const observeTarget = document.body || document.documentElement;
+    const observer = new MutationObserver(() => {
+      const el = document.querySelector(selector);
+      if (el) {
+        observer.disconnect();
+        resolve(el);
+      }
+    });
+    observer.observe(observeTarget, { childList: true, subtree: true });
+
+    setTimeout(() => {
+      observer.disconnect();
+      resolve(null);
+    }, timeoutMs);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function nextAnimationFrame(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+/**
+ * contenteditable の編集ルート要素を解決する。
+ * querySelector で見つかった要素が子要素（<p>等）の場合、
+ * 最も近い contenteditable な祖先を返す。
+ */
+function resolveContentEditableRoot(element: Element): HTMLElement {
+  const htmlEl = element as HTMLElement;
+  if (htmlEl.isContentEditable && htmlEl.getAttribute('contenteditable')) {
+    return htmlEl;
+  }
+  // 祖先を辿って contenteditable ルートを見つける
+  const root = htmlEl.closest('[contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable=""]');
+  if (root) return root as HTMLElement;
+  return htmlEl;
+}
+
+/**
+ * ボタンが有効になるまで待機（disabled/aria-disabled の解除を監視）
+ */
+async function waitForButtonEnabled(selector: string, timeoutMs: number = 2000): Promise<HTMLElement | null> {
+  const el = await waitForElement(selector, timeoutMs);
+  if (!el) return null;
+
+  const htmlEl = el as HTMLElement;
+  const btn = htmlEl as HTMLButtonElement;
+
+  // 既に有効なら即返す
+  if (!btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
+    return htmlEl;
+  }
+
+  // MutationObserver で disabled 解除を待つ
+  return new Promise((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (!btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
+        observer.disconnect();
+        resolve(htmlEl);
+      }
+    });
+    observer.observe(htmlEl, { attributes: true, attributeFilter: ['disabled', 'aria-disabled'] });
+
+    setTimeout(() => {
+      observer.disconnect();
+      // タイムアウトしてもボタンを返す（クリックを試みる）
+      resolve(htmlEl);
+    }, timeoutMs);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -44,12 +133,13 @@ async function injectAndSend(payload: {
   text: string;
   input: InputConfig;
   submit: SubmitConfig;
+  withSubmit?: boolean;
 }): Promise<InjectAndSendResponse> {
-  // 1. Find the input element
-  let targetElement = document.querySelector(payload.input.primarySelector);
+  // 1. Find the input element (wait for SPA rendering)
+  let targetElement = await waitForElement(payload.input.primarySelector);
 
   if (!targetElement && payload.input.fallbackSelector) {
-    targetElement = document.querySelector(payload.input.fallbackSelector);
+    targetElement = await waitForElement(payload.input.fallbackSelector);
   }
 
   if (!targetElement) {
@@ -59,13 +149,33 @@ async function injectAndSend(payload: {
   // 2. Inject text
   injectText(targetElement, payload.text, payload.input.kind);
 
-  // 3. Submit
-  if (payload.submit.mode === 'enter') {
-    submitByEnter(targetElement);
-  } else if (payload.submit.mode === 'button' && payload.submit.buttonSelector) {
-    const clicked = submitByButton(payload.submit.buttonSelector);
-    if (!clicked) {
-      return { ok: false, error: '送信ボタンが見つかりません' };
+  // 3. Submit (only when withSubmit is true)
+  if (payload.withSubmit !== false) {
+    // テキスト注入後、フレームワークの状態更新を待つ
+    await nextAnimationFrame();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    if (payload.submit.mode === 'enter') {
+      // Prefer form.requestSubmit() when input is inside a form
+      const form = targetElement.closest('form');
+      if (form) {
+        try {
+          form.requestSubmit();
+        } catch {
+          // requestSubmit not supported – fall back to Enter key
+          submitByEnter(targetElement);
+        }
+      } else {
+        submitByEnter(targetElement);
+      }
+    } else if (payload.submit.mode === 'button' && payload.submit.buttonSelector) {
+      // Wait for the submit button to become enabled
+      const button = await waitForButtonEnabled(payload.submit.buttonSelector);
+      if (button) {
+        button.click();
+      } else {
+        return { ok: false, error: '送信ボタンが見つかりません' };
+      }
     }
   }
 
@@ -77,14 +187,14 @@ async function injectAndSend(payload: {
 // ---------------------------------------------------------------------------
 
 function injectText(element: Element, text: string, kind: InputKind): void {
-  (element as HTMLElement).focus();
   if (kind === 'contenteditable') {
+    // contenteditable はルート要素を解決してから処理
     setContentEditableValue(element, text);
-    // execCommand がイベントを発火するので、追加の dispatchInputEvents は不要
-    // fallback path では setContentEditableValue 内で InputEvent を発火済み
-    // change イベントのみ追加で発火
+    // setContentEditableValue 内で beforeinput/input を発火済み
+    // change イベントも追加
     element.dispatchEvent(new Event('change', { bubbles: true }));
   } else {
+    (element as HTMLElement).focus();
     setNativeValue(element as HTMLInputElement | HTMLTextAreaElement, text);
     dispatchInputEvents(element);
   }
@@ -123,30 +233,65 @@ function setNativeValue(
 
 /**
  * Set value on a contenteditable element using execCommand for framework
- * compatibility (Slate/Draft.js), with direct textContent fallback.
+ * compatibility (Slate/Draft.js/ProseMirror/Tiptap), with paste and
+ * direct textContent fallbacks.
  */
 function setContentEditableValue(element: Element, text: string): void {
-  const htmlEl = element as HTMLElement;
+  const htmlEl = resolveContentEditableRoot(element);
   htmlEl.focus();
 
-  // Select all existing content
+  // 既存コンテンツを全選択
   const selection = window.getSelection();
   const range = document.createRange();
   range.selectNodeContents(htmlEl);
   selection?.removeAllRanges();
   selection?.addRange(range);
 
-  // Try execCommand first (works with most frameworks including Slate/Draft.js)
+  // beforeinput イベントを発火（ProseMirror/Tiptap が利用）
+  htmlEl.dispatchEvent(new InputEvent('beforeinput', {
+    bubbles: true,
+    cancelable: true,
+    inputType: 'insertText',
+    data: text,
+  }));
+
+  // 方法1: execCommand (ブラウザネイティブ、多くのエディタで動作)
   const success = document.execCommand('insertText', false, text);
+
   if (!success) {
-    // Fallback: direct textContent + InputEvent
-    htmlEl.textContent = text;
-    htmlEl.dispatchEvent(new InputEvent('input', {
+    // 方法2: ClipboardEvent による paste 模倣
+    const pasteSuccess = tryPasteInsert(htmlEl, text);
+    if (!pasteSuccess) {
+      // 方法3: 直接 textContent 設定（最終フォールバック）
+      htmlEl.textContent = text;
+    }
+  }
+
+  // input イベントを必ず発火（execCommand 成功時もフレームワークによっては必要）
+  htmlEl.dispatchEvent(new InputEvent('input', {
+    bubbles: true,
+    cancelable: false,
+    inputType: 'insertText',
+    data: text,
+  }));
+}
+
+/**
+ * ClipboardEvent paste を模倣してテキストを挿入
+ */
+function tryPasteInsert(element: HTMLElement, text: string): boolean {
+  try {
+    const dt = new DataTransfer();
+    dt.setData('text/plain', text);
+    const pasteEvent = new ClipboardEvent('paste', {
       bubbles: true,
       cancelable: true,
-      inputType: 'insertText',
-      data: text,
-    }));
+      clipboardData: dt,
+    });
+    element.dispatchEvent(pasteEvent);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -183,4 +328,24 @@ function submitByButton(buttonSelector: string): boolean {
     return true;
   }
   return false;
+}
+
+// ---------------------------------------------------------------------------
+// Clear input
+// ---------------------------------------------------------------------------
+
+async function clearInput(payload: {
+  input: InputConfig;
+}): Promise<InjectAndSendResponse> {
+  let targetElement = await waitForElement(payload.input.primarySelector);
+  if (!targetElement && payload.input.fallbackSelector) {
+    targetElement = await waitForElement(payload.input.fallbackSelector);
+  }
+  if (!targetElement) {
+    return { ok: false, error: '入力欄が見つかりません' };
+  }
+
+  // テキストをクリア（空文字列を注入）
+  injectText(targetElement, '', payload.input.kind);
+  return { ok: true };
 }
