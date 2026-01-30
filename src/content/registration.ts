@@ -10,13 +10,17 @@
  */
 import './registration.css';
 
-import { Actions, RegistrationState, HIGHLIGHT_CLASS, OVERLAY_ID, STATUS_BAR_ID } from '../shared/constants';
+import { Actions, RegistrationState, HIGHLIGHT_CLASS, OVERLAY_ID, STATUS_BAR_ID, TOAST_ID } from '../shared/constants';
 import type { RegistrationStateType } from '../shared/constants';
-import { generateSelector, detectInputKind, verifySelector } from '../shared/selector-generator';
+import { generateSelector, detectInputKind, verifySelector, tryStableAttributeSelector, generateCssPath } from '../shared/selector-generator';
 import { generateLabel } from '../shared/utils';
 import type { InputConfig, SubmitConfig } from '../types/profile';
 
 (function registrationMode() {
+  // 多重起動ガード
+  if ((window as any).__mtcb_registration_active) return;
+  (window as any).__mtcb_registration_active = true;
+
   // -----------------------------------------------------------------------
   // State
   // -----------------------------------------------------------------------
@@ -175,8 +179,15 @@ import type { InputConfig, SubmitConfig } from '../types/profile';
 
   function confirmInput(target: Element): void {
     try {
-      const selector = generateSelector(target);
       const kind = detectInputKind(target);
+
+      // B-3: 非input要素の登録拒否
+      if (kind === 'unknown') {
+        updateStatusText('入力欄として使用できない要素です。input / textarea / contenteditable を選択してください');
+        return; // stay in SELECTING_INPUT state
+      }
+
+      const selector = generateSelector(target);
 
       // Verify the generated selector resolves back to the element
       const verified = verifySelector(selector);
@@ -185,8 +196,20 @@ import type { InputConfig, SubmitConfig } from '../types/profile';
         return;
       }
 
+      // Generate fallback selector if primary is attribute-based
+      let fallbackSelector: string | undefined;
+      const stableAttr = tryStableAttributeSelector(target);
+      if (stableAttr) {
+        // Primary is attribute-based, use CSS path as fallback
+        const cssPath = generateCssPath(target);
+        if (verifySelector(cssPath)) {
+          fallbackSelector = cssPath;
+        }
+      }
+
       selectedInput = {
         primarySelector: selector,
+        fallbackSelector,
         kind,
       };
 
@@ -247,7 +270,18 @@ import type { InputConfig, SubmitConfig } from '../types/profile';
   // -----------------------------------------------------------------------
 
   function complete(): void {
+    showToast('登録完了しました');
     cleanup();
+  }
+
+  function showToast(message: string): void {
+    const toast = document.createElement('div');
+    toast.id = TOAST_ID;
+    toast.textContent = message;
+    document.documentElement.appendChild(toast);
+    setTimeout(() => {
+      if (toast.parentNode) toast.remove();
+    }, 2000);
   }
 
   function cancel(): void {
@@ -255,6 +289,9 @@ import type { InputConfig, SubmitConfig } from '../types/profile';
   }
 
   function cleanup(): void {
+    // 多重起動ガードを解除
+    (window as any).__mtcb_registration_active = false;
+
     // Remove event listeners
     document.removeEventListener('click', onClick, true);
     document.removeEventListener('mousemove', onMouseMove, true);

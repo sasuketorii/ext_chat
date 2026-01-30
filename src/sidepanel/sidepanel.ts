@@ -2,6 +2,7 @@ import { Actions, SendState, type SendStateType } from '../shared/constants';
 import type { Profile } from '../types/profile';
 import type { BroadcastSendResponse } from '../types/message';
 import { matchesUrl, extractDomain } from '../shared/utils';
+import { STORAGE_KEYS } from '../types/storage';
 
 // ---------------------------------------------------------------------------
 // State
@@ -25,10 +26,17 @@ async function init(): Promise<void> {
 
   refreshBtn?.addEventListener('click', () => refreshTabList());
   messageInput?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') handleSend();
+    if (e.key === 'Enter' && !e.isComposing) handleSend();
   });
 
   await refreshTabList();
+
+  // 登録完了後の自動更新: profiles が変更されたら自動リフレッシュ
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === 'local' && changes[STORAGE_KEYS.PROFILES]) {
+      refreshTabList();
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -36,16 +44,24 @@ async function init(): Promise<void> {
 // ---------------------------------------------------------------------------
 
 async function refreshTabList(): Promise<void> {
-  const [tabsRes, profilesRes, selectionsRes] = await Promise.all([
-    chrome.runtime.sendMessage({ action: Actions.GET_TABS }),
-    chrome.runtime.sendMessage({ action: Actions.GET_PROFILES }),
-    chrome.runtime.sendMessage({ action: Actions.GET_SELECTIONS }),
-  ]);
+  try {
+    const [tabsRes, profilesRes, selectionsRes] = await Promise.all([
+      chrome.runtime.sendMessage({ action: Actions.GET_TABS }),
+      chrome.runtime.sendMessage({ action: Actions.GET_PROFILES }),
+      chrome.runtime.sendMessage({ action: Actions.GET_SELECTIONS }),
+    ]);
 
-  currentProfiles = profilesRes.profiles;
-  currentSelections = selectionsRes.selectedProfileIds;
+    currentProfiles = profilesRes.profiles;
+    currentSelections = selectionsRes.selectedProfileIds;
 
-  renderTabList(tabsRes.tabs, currentProfiles, currentSelections);
+    renderTabList(tabsRes.tabs, currentProfiles, currentSelections);
+  } catch (err) {
+    console.error('refreshTabList error:', err);
+    showStatus('タブ情報の取得に失敗しました', 'error');
+    currentProfiles = {};
+    currentSelections = [];
+    renderTabList([], {}, []);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -242,7 +258,6 @@ async function startRegistration(tabId: number): Promise<void> {
   if (!response.success) {
     showStatus(`登録エラー: ${response.error}`, 'error');
   }
-  // 登録完了後は refreshTabList() で更新（Phase 4 で実装）
 }
 
 // ---------------------------------------------------------------------------
@@ -275,10 +290,14 @@ async function handleSend(): Promise<void> {
     if (response.failure > 0) {
       const failedResults = response.results.filter((r: any) => !r.ok);
       const details = failedResults
-        .map((r: any) => r.error || '不明なエラー')
-        .join(', ');
+        .map((r: any) => {
+          const profile = currentProfiles[r.profileId];
+          const label = profile?.label || r.profileId;
+          return `  ${label}: ${r.error || '不明なエラー'}`;
+        })
+        .join('\n');
       showStatus(
-        `成功 ${response.success} / 失敗 ${response.failure}: ${details}`,
+        `成功 ${response.success} / 失敗 ${response.failure}:\n${details}`,
         'error',
       );
     } else {

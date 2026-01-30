@@ -32,6 +32,13 @@ async function deleteProfile(profileId: string): Promise<void> {
   const profiles = await getProfiles();
   delete profiles[profileId];
   await chrome.storage.local.set({ [STORAGE_KEYS.PROFILES]: profiles });
+
+  // 選択状態からも除去
+  const selections = await getSelections();
+  const filtered = selections.filter((id) => id !== profileId);
+  if (filtered.length !== selections.length) {
+    await saveSelections(filtered);
+  }
 }
 
 /** 選択状態を取得 */
@@ -116,7 +123,7 @@ chrome.runtime.onMessage.addListener(
           .then((result) => sendResponse(result))
           .catch((e) => {
             console.error('broadcastSend error:', e);
-            sendResponse({ total: 0, success: 0, failure: 0, results: [] });
+            sendResponse({ total: 0, success: 0, failure: 1, results: [], error: String(e) });
           });
         return true;
     }
@@ -136,21 +143,29 @@ async function startRegistration(tabId: number): Promise<void> {
   });
 }
 
-/** 登録完了メッセージを受け取り Profile を保存する */
+/** 登録完了メッセージを受け取り Profile を保存する（同一URLパターンがあれば上書き） */
 async function handleRegistrationComplete(
   tabId: number,
   payload: { url: string; input: InputConfig; submit: SubmitConfig; label: string },
 ): Promise<void> {
+  const existingProfiles = await getProfiles();
+  const pattern = generateUrlPattern(payload.url);
+
+  // 既存プロファイルを検索（同一URLパターン）
+  const existing = Object.values(existingProfiles).find(
+    (p) => p.urlMatch.pattern === pattern,
+  );
+
   const profile: Profile = {
-    profileId: generateUUID(),
+    profileId: existing?.profileId ?? generateUUID(),
     label: payload.label,
     urlMatch: {
       type: 'glob',
-      pattern: generateUrlPattern(payload.url),
+      pattern,
     },
     input: payload.input,
     submit: payload.submit,
-    createdAt: Date.now(),
+    createdAt: existing?.createdAt ?? Date.now(),
     updatedAt: Date.now(),
     lastKnownTabId: tabId,
   };
@@ -161,6 +176,13 @@ async function handleRegistrationComplete(
 // Broadcast send (Phase 5)
 // ---------------------------------------------------------------------------
 
+/** 権限外URLを判定 */
+function isRestrictedUrl(url: string | undefined): boolean {
+  if (!url) return true;
+  const restricted = ['chrome://', 'chrome-extension://', 'chrome-untrusted://', 'about:', 'edge://', 'devtools://', 'view-source:'];
+  return restricted.some((prefix) => url.startsWith(prefix));
+}
+
 /** 選択されたプロファイルに対応するタブへテキストを並列送信する */
 async function broadcastSend(
   text: string,
@@ -169,33 +191,30 @@ async function broadcastSend(
   const profiles = await getProfiles();
   const tabs = await getCurrentWindowTabs();
 
-  const tasks = targetProfileIds.map(async (profileId) => {
+  const tasks = targetProfileIds.flatMap((profileId) => {
     const profile = profiles[profileId];
     if (!profile) {
-      return { profileId, tabId: -1, ok: false, error: 'プロファイル不明' };
+      return [Promise.resolve({ profileId, tabId: -1, ok: false, error: 'プロファイル不明' })];
     }
 
-    const tab = tabs.find((t) => t.url && matchesUrl(t.url, profile.urlMatch));
-    if (!tab || !tab.id) {
-      return { profileId, tabId: -1, ok: false, error: 'タブが見つからない' };
+    const matchingTabs = tabs.filter((t) => t.url && matchesUrl(t.url, profile.urlMatch));
+    if (matchingTabs.length === 0) {
+      return [Promise.resolve({ profileId, tabId: -1, ok: false, error: 'タブが見つからない' })];
     }
 
-    // 権限外URLチェック（chrome://, chrome-extension://, about:// 等）
-    if (
-      tab.url &&
-      (tab.url.startsWith('chrome://') ||
-        tab.url.startsWith('chrome-extension://') ||
-        tab.url.startsWith('about:'))
-    ) {
-      return { profileId, tabId: tab.id, ok: false, error: '権限外のURL' };
-    }
-
-    try {
-      const result = await sendToTab(tab.id, profile, text);
-      return { profileId, tabId: tab.id, ...result };
-    } catch (e) {
-      return { profileId, tabId: tab.id, ok: false, error: String(e) };
-    }
+    return matchingTabs
+      .filter((tab) => tab.id !== undefined)
+      .map(async (tab) => {
+        if (isRestrictedUrl(tab.url)) {
+          return { profileId, tabId: tab.id!, ok: false, error: '権限外のURL' };
+        }
+        try {
+          const result = await sendToTab(tab.id!, profile, text);
+          return { profileId, tabId: tab.id!, ...result };
+        } catch (e) {
+          return { profileId, tabId: tab.id!, ok: false, error: String(e) };
+        }
+      });
   });
 
   const results = await Promise.all(tasks);

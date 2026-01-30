@@ -30,6 +30,7 @@ export interface BroadcastSendResponse {
   success: number;
   failure: number;
   results: Array<{ profileId: string; tabId: number; ok: boolean; error?: string; }>;
+  error?: string;
 }
 
 export interface DeleteProfileMessage {

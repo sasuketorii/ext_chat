@@ -44,9 +44,9 @@ describe('generateUrlPattern', () => {
     );
   });
 
-  it('returns origin/ when there is no path segment', () => {
+  it('returns origin/* when there is no path segment', () => {
     expect(generateUrlPattern('https://example.com/')).toBe(
-      'https://example.com/',
+      'https://example.com/*',
     );
   });
 

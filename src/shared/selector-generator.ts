@@ -45,6 +45,13 @@ export function tryStableAttributeSelector(element: Element): string | null {
     return `${tag}[name="${CSS.escape(name)}"]`;
   }
 
+  // 5. role attribute (scoped by tag)
+  const role = element.getAttribute('role');
+  if (role) {
+    const tag = element.tagName.toLowerCase();
+    return `${tag}[role="${CSS.escape(role)}"]`;
+  }
+
   return null;
 }
 

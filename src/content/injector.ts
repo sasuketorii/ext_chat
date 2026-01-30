@@ -80,10 +80,14 @@ function injectText(element: Element, text: string, kind: InputKind): void {
   (element as HTMLElement).focus();
   if (kind === 'contenteditable') {
     setContentEditableValue(element, text);
+    // execCommand がイベントを発火するので、追加の dispatchInputEvents は不要
+    // fallback path では setContentEditableValue 内で InputEvent を発火済み
+    // change イベントのみ追加で発火
+    element.dispatchEvent(new Event('change', { bubbles: true }));
   } else {
     setNativeValue(element as HTMLInputElement | HTMLTextAreaElement, text);
+    dispatchInputEvents(element);
   }
-  dispatchInputEvents(element);
 }
 
 /**
@@ -118,11 +122,32 @@ function setNativeValue(
 }
 
 /**
- * Set value on a contenteditable element by replacing its textContent
- * and dispatching an InputEvent with the correct inputType.
+ * Set value on a contenteditable element using execCommand for framework
+ * compatibility (Slate/Draft.js), with direct textContent fallback.
  */
 function setContentEditableValue(element: Element, text: string): void {
-  element.textContent = text;
+  const htmlEl = element as HTMLElement;
+  htmlEl.focus();
+
+  // Select all existing content
+  const selection = window.getSelection();
+  const range = document.createRange();
+  range.selectNodeContents(htmlEl);
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+
+  // Try execCommand first (works with most frameworks including Slate/Draft.js)
+  const success = document.execCommand('insertText', false, text);
+  if (!success) {
+    // Fallback: direct textContent + InputEvent
+    htmlEl.textContent = text;
+    htmlEl.dispatchEvent(new InputEvent('input', {
+      bubbles: true,
+      cancelable: true,
+      inputType: 'insertText',
+      data: text,
+    }));
+  }
 }
 
 /**
