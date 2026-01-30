@@ -216,6 +216,7 @@ h2 {
 
 #status-message {
   transition: opacity 0.3s ease;
+  white-space: pre-line;
 }
 
 .tab-row {

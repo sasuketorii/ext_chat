@@ -178,6 +178,11 @@ describe('detectInputKind', () => {
     expect(detectInputKind(el)).toBe('contenteditable');
   });
 
+  it('returns "contenteditable" for contenteditable="plaintext-only"', () => {
+    const el = createElement('div', { contenteditable: 'plaintext-only' });
+    expect(detectInputKind(el)).toBe('contenteditable');
+  });
+
   it('returns "unknown" for a plain <div>', () => {
     const el = createElement('div');
     expect(detectInputKind(el)).toBe('unknown');

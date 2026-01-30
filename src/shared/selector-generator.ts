@@ -104,7 +104,12 @@ export function detectInputKind(element: Element): InputKind {
     }
   }
 
-  if (element.getAttribute('contenteditable') === 'true' || element.getAttribute('contenteditable') === '') {
+  if (
+    (element as HTMLElement).isContentEditable ||
+    element.getAttribute('contenteditable') === 'true' ||
+    element.getAttribute('contenteditable') === '' ||
+    element.getAttribute('contenteditable') === 'plaintext-only'
+  ) {
     return 'contenteditable';
   }
 

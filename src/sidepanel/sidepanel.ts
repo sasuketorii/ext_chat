@@ -11,6 +11,7 @@ import { STORAGE_KEYS } from '../types/storage';
 let sendState: SendStateType = SendState.READY;
 let currentProfiles: Record<string, Profile> = {};
 let currentSelections: string[] = [];
+let currentTabs: chrome.tabs.Tab[] = [];
 
 // ---------------------------------------------------------------------------
 // Initialisation
@@ -51,6 +52,7 @@ async function refreshTabList(): Promise<void> {
       chrome.runtime.sendMessage({ action: Actions.GET_SELECTIONS }),
     ]);
 
+    currentTabs = tabsRes.tabs;
     currentProfiles = profilesRes.profiles;
     currentSelections = selectionsRes.selectedProfileIds;
 
@@ -58,6 +60,7 @@ async function refreshTabList(): Promise<void> {
   } catch (err) {
     console.error('refreshTabList error:', err);
     showStatus('タブ情報の取得に失敗しました', 'error');
+    currentTabs = [];
     currentProfiles = {};
     currentSelections = [];
     renderTabList([], {}, []);
@@ -244,6 +247,14 @@ async function onSelectionChange(
     action: Actions.SAVE_SELECTIONS,
     payload: { selectedProfileIds: currentSelections },
   });
+
+  // 同じ profileId を持つ全チェックボックスを同期
+  const checkboxes = document.querySelectorAll<HTMLInputElement>(
+    `.tab-checkbox[data-profile-id="${profileId}"]`
+  );
+  checkboxes.forEach((cb) => {
+    cb.checked = checked;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -293,7 +304,9 @@ async function handleSend(): Promise<void> {
         .map((r: any) => {
           const profile = currentProfiles[r.profileId];
           const label = profile?.label || r.profileId;
-          return `  ${label}: ${r.error || '不明なエラー'}`;
+          const tab = currentTabs.find((t) => t.id === r.tabId);
+          const tabInfo = tab?.title || (tab?.url ? extractDomain(tab.url) : `tab:${r.tabId}`);
+          return `  ${label} (${tabInfo}): ${r.error || '不明なエラー'}`;
         })
         .join('\n');
       showStatus(
