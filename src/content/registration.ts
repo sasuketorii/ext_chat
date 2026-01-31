@@ -157,7 +157,7 @@ import type { InputConfig, SubmitConfig } from '../types/profile';
         e.preventDefault();
         e.stopPropagation();
         // Skip submit button selection – use Enter mode
-        const submitConfig: SubmitConfig = { mode: 'enter' };
+        const submitConfig: SubmitConfig = { mode: 'auto' };
         confirmComplete(submitConfig);
       } else if (e.key === 'Escape') {
         e.preventDefault();
@@ -187,22 +187,42 @@ import type { InputConfig, SubmitConfig } from '../types/profile';
         return; // stay in SELECTING_INPUT state
       }
 
-      const selector = generateSelector(target);
-
-      // Verify the generated selector resolves back to the element
-      const verified = verifySelector(selector);
-      if (!verified) {
-        transitionTo(RegistrationState.ERROR);
-        return;
+      // contenteditable の場合、ルート要素に解決（子要素のセレクタ保存を防ぐ）
+      let resolvedTarget = target;
+      if (kind === 'contenteditable') {
+        const root = target.closest('[contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable=""]');
+        if (root) {
+          resolvedTarget = root;
+        }
       }
 
-      // Generate fallback selector if primary is attribute-based
+      let selector = generateSelector(resolvedTarget);
+      let verified = verifySelector(selector, resolvedTarget);
+
+      // 属性セレクタが非ユニークの場合、CSSパスにフォールバック
+      if (!verified) {
+        const cssPath = generateCssPath(resolvedTarget);
+        verified = verifySelector(cssPath, resolvedTarget);
+        if (verified) {
+          selector = cssPath;
+        } else {
+          transitionTo(RegistrationState.ERROR);
+          return;
+        }
+      }
+
+      // fallbackSelector の生成
       let fallbackSelector: string | undefined;
-      const stableAttr = tryStableAttributeSelector(target);
-      if (stableAttr) {
-        // Primary is attribute-based, use CSS path as fallback
-        const cssPath = generateCssPath(target);
-        if (verifySelector(cssPath)) {
+      const stableAttr = tryStableAttributeSelector(resolvedTarget);
+      if (stableAttr && stableAttr !== selector) {
+        // primary が CSS path の場合、属性セレクタを fallback に（一意に解決できる場合のみ）
+        if (verifySelector(stableAttr, resolvedTarget)) {
+          fallbackSelector = stableAttr;
+        }
+      } else if (stableAttr) {
+        // primary が属性セレクタの場合、CSS path を fallback に
+        const cssPath = generateCssPath(resolvedTarget);
+        if (verifySelector(cssPath, resolvedTarget)) {
           fallbackSelector = cssPath;
         }
       }
@@ -222,11 +242,19 @@ import type { InputConfig, SubmitConfig } from '../types/profile';
 
   function confirmSubmitButton(target: Element): void {
     try {
-      const selector = generateSelector(target);
-      const verified = verifySelector(selector);
+      let selector = generateSelector(target);
+      let verified = verifySelector(selector, target);
+
+      // 属性セレクタが非ユニークの場合、CSSパスにフォールバック
       if (!verified) {
-        transitionTo(RegistrationState.ERROR);
-        return;
+        const cssPath = generateCssPath(target);
+        verified = verifySelector(cssPath, target);
+        if (verified) {
+          selector = cssPath;
+        } else {
+          transitionTo(RegistrationState.ERROR);
+          return;
+        }
       }
 
       const submitConfig: SubmitConfig = {
@@ -241,7 +269,7 @@ import type { InputConfig, SubmitConfig } from '../types/profile';
     }
   }
 
-  function confirmComplete(submitConfig: SubmitConfig): void {
+  async function confirmComplete(submitConfig: SubmitConfig): Promise<void> {
     if (!selectedInput) {
       transitionTo(RegistrationState.ERROR);
       return;
@@ -250,7 +278,7 @@ import type { InputConfig, SubmitConfig } from '../types/profile';
     setHighlight(null);
 
     try {
-      chrome.runtime.sendMessage({
+      const response = await chrome.runtime.sendMessage({
         action: Actions.REGISTRATION_COMPLETE,
         payload: {
           url: location.href,
@@ -259,6 +287,10 @@ import type { InputConfig, SubmitConfig } from '../types/profile';
           label: generateLabel(location.href, document.title),
         },
       });
+      if (response?.success === false) {
+        transitionTo(RegistrationState.ERROR);
+        return;
+      }
       transitionTo(RegistrationState.CONFIRMED);
     } catch {
       transitionTo(RegistrationState.ERROR);

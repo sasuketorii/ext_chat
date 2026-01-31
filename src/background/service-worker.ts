@@ -3,6 +3,8 @@ import type {
   Profile,
   InputConfig,
   SubmitConfig,
+  SubmitMode,
+  KeyCombo,
   MessageFromSidePanel,
   MessageFromContentScript,
   BroadcastSendResponse,
@@ -52,6 +54,60 @@ async function saveSelections(selectedProfileIds: string[]): Promise<void> {
   await chrome.storage.local.set({
     [STORAGE_KEYS.SELECTIONS]: { selectedProfileIds },
   });
+}
+
+/** デフォルトキーコンボを取得 */
+async function getDefaultKeyCombo(): Promise<KeyCombo | null> {
+  const result = await chrome.storage.local.get(STORAGE_KEYS.DEFAULT_KEY_COMBO);
+  return result[STORAGE_KEYS.DEFAULT_KEY_COMBO] || null;
+}
+
+/** デフォルトキーコンボを保存 */
+async function saveDefaultKeyCombo(keyCombo: KeyCombo): Promise<void> {
+  await chrome.storage.local.set({ [STORAGE_KEYS.DEFAULT_KEY_COMBO]: keyCombo });
+}
+
+/** プロファイルのキーコンボを更新（mode を 'key-combo' に変更） */
+async function updateProfileKeyCombo(profileId: string, keyCombo: KeyCombo): Promise<void> {
+  const profiles = await getProfiles();
+  const profile = profiles[profileId];
+  if (!profile) return;
+  profile.submit = {
+    ...profile.submit,
+    mode: 'key-combo' as SubmitMode,
+    keyCombo,
+  };
+  profile.updatedAt = Date.now();
+  await saveProfile(profile);
+}
+
+/** プロファイルのラベルを更新 */
+async function updateProfileLabel(profileId: string, label: string): Promise<void> {
+  const profiles = await getProfiles();
+  const profile = profiles[profileId];
+  if (!profile) return;
+  profile.label = label;
+  profile.updatedAt = Date.now();
+  await saveProfile(profile);
+}
+
+/** プロファイルのキーコンボをリセット（autoモードに戻す） */
+async function resetProfileKeyCombo(profileId: string): Promise<void> {
+  const profiles = await getProfiles();
+  const profile = profiles[profileId];
+  if (!profile) return;
+  const { keyCombo: _, ...restSubmit } = profile.submit;
+  profile.submit = { ...restSubmit, mode: 'auto' as SubmitMode };
+  profile.updatedAt = Date.now();
+  await saveProfile(profile);
+}
+
+/** キーコンボを解決: プロファイル固有 → デフォルト → null */
+async function resolveKeyCombo(profile: Profile): Promise<KeyCombo | null> {
+  if (profile.submit.keyCombo) {
+    return profile.submit.keyCombo;
+  }
+  return getDefaultKeyCombo();
 }
 
 // ---------------------------------------------------------------------------
@@ -112,11 +168,17 @@ chrome.runtime.onMessage.addListener(
           .catch((e: Error) => sendResponse({ success: false, error: e.message }));
         return true;
 
-      case Actions.REGISTRATION_COMPLETE:
-        handleRegistrationComplete(_sender.tab!.id!, message.payload)
+      case Actions.REGISTRATION_COMPLETE: {
+        const tabId = _sender.tab?.id;
+        if (tabId === undefined) {
+          sendResponse({ success: false, error: 'タブ情報が取得できません' });
+          return true;
+        }
+        handleRegistrationComplete(tabId, message.payload)
           .then(() => sendResponse({ success: true }))
           .catch((e: Error) => sendResponse({ success: false, error: String(e) }));
         return true;
+      }
 
       case Actions.BROADCAST_SEND:
         broadcastSend(message.payload.text, message.payload.targetProfileIds, message.payload.withSubmit ?? true)
@@ -134,6 +196,34 @@ chrome.runtime.onMessage.addListener(
             console.error('broadcastClear error:', e);
             sendResponse({ total: 0, success: 0, failure: 1, results: [], error: String(e) });
           });
+        return true;
+
+      case Actions.GET_DEFAULT_KEY_COMBO:
+        getDefaultKeyCombo().then((keyCombo) => sendResponse({ keyCombo }));
+        return true;
+
+      case Actions.SAVE_DEFAULT_KEY_COMBO:
+        saveDefaultKeyCombo(message.payload.keyCombo).then(() =>
+          sendResponse({ success: true }),
+        );
+        return true;
+
+      case Actions.UPDATE_PROFILE_KEY_COMBO:
+        updateProfileKeyCombo(message.payload.profileId, message.payload.keyCombo).then(() =>
+          sendResponse({ success: true }),
+        );
+        return true;
+
+      case Actions.RESET_PROFILE_KEY_COMBO:
+        resetProfileKeyCombo(message.payload.profileId).then(() =>
+          sendResponse({ success: true }),
+        );
+        return true;
+
+      case Actions.UPDATE_PROFILE_LABEL:
+        updateProfileLabel(message.payload.profileId, message.payload.label).then(() =>
+          sendResponse({ success: true }),
+        );
         return true;
     }
   },
@@ -322,14 +412,25 @@ async function sendToTab(
     return { ok: false, error: `スクリプト注入失敗: ${String(e)}` };
   }
 
-  // Send the injection command
+  // Resolve key combo and override submit config if needed
+  // auto モードのみデフォルトキーコンボを適用する
+  // enter / button / key-combo モードは明示設定なのでそのまま使う
+  let submitConfig = profile.submit;
+  if (submitConfig.mode === 'auto') {
+    const keyCombo = await resolveKeyCombo(profile);
+    if (keyCombo) {
+      submitConfig = { ...submitConfig, mode: 'key-combo' as SubmitMode, keyCombo };
+    }
+  }
+
+  // Send the appropriate command
   try {
     const response = await chrome.tabs.sendMessage(tabId, {
       action: Actions.INJECT_AND_SEND,
       payload: {
         text,
         input: profile.input,
-        submit: profile.submit,
+        submit: submitConfig,
         withSubmit,
       },
     });

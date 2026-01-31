@@ -99,7 +99,8 @@ export function detectInputKind(element: Element): InputKind {
 
   if (tag === 'input') {
     const type = (element.getAttribute('type') || 'text').toLowerCase();
-    if (type === 'text' || type === '') {
+    const textLikeTypes = ['text', '', 'search', 'email', 'url', 'tel'];
+    if (textLikeTypes.includes(type)) {
       return 'input_text';
     }
   }
@@ -119,9 +120,14 @@ export function detectInputKind(element: Element): InputKind {
 /**
  * Verify that a selector resolves to an element in the current document.
  */
-export function verifySelector(selector: string): Element | null {
+export function verifySelector(selector: string, expectedElement?: Element): Element | null {
   try {
-    return document.querySelector(selector);
+    const matches = document.querySelectorAll(selector);
+    if (matches.length === 0) return null;
+    if (matches.length > 1) return null; // 非ユニーク
+    const found = matches[0];
+    if (expectedElement && found !== expectedElement) return null;
+    return found;
   } catch {
     return null;
   }

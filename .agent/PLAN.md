@@ -8,7 +8,8 @@
 src/
 ├── manifest.json                          # Manifest V3 設定
 ├── tsconfig.json                          # TypeScript 設定
-├── vite.config.ts                         # Vite ビルド設定
+├── vite.config.sidepanel.ts                # Side Panel 用 Vite ビルド設定（ES モジュール）
+├── build-scripts.ts                       # Content Script / Service Worker 用ビルド（IIFE）
 ├── package.json                           # 依存パッケージ
 │
 ├── types/
@@ -57,69 +58,34 @@ dist/
 
 ### 1.2 ビルドツール選定
 
-**Vite** + マルチエントリ構成を採用する。Side Panel は HTML エントリポイント方式、Background / Content Script は JS エントリポイント方式のハイブリッド構成とする。
+**2段ビルド構成**を採用する。Side Panel は `vite.config.sidepanel.ts` で ES モジュール形式としてビルドし、Content Script / Service Worker は `build-scripts.ts` で IIFE 形式としてビルドする。
 
 理由:
-- TypeScript のトランスパイルが高速
-- 複数エントリポイント（background, sidepanel, content scripts x2）を rollup で自然に扱える
+- Side Panel は HTML エントリポイント方式で、`<script>` / `<link>` パスを Vite が自動解決する
+- Content Script / Service Worker は IIFE 形式が必要（ES module の制約回避）
+- 単一の `vite.config.ts` で ES モジュールと IIFE を混在させると Rollup の `output.format` が競合するため、ビルドを分離する
 - HMR は Chrome 拡張では不要だが、開発時の watch rebuild が高速
 - esbuild よりも設定の柔軟性が高い（CSS の分離、HTML テンプレートなど）
-- **HTML エントリポイント方式により、`sidepanel.html` 内の `<script>` / `<link>` パスが Vite によって自動解決される（手動パス管理が不要）**
 
 `@crxjs/vite-plugin` は Manifest V3 + Side Panel 対応が不安定な場合があるため、manifest.json は手動管理する方針とする。
 
-`vite.config.ts` 構成概要:
-```typescript
-import { defineConfig } from 'vite';
-import { resolve } from 'path';
-import { viteStaticCopy } from 'vite-plugin-static-copy';
-
-export default defineConfig({
-  build: {
-    outDir: 'dist',
-    rollupOptions: {
-      input: {
-        // HTML エントリポイント（Side Panel）
-        // -> sidepanel.html 内の <script> / <link> を Vite が自動解決
-        'sidepanel/sidepanel': resolve(__dirname, 'src/sidepanel/sidepanel.html'),
-
-        // JS エントリポイント（Background / Content Scripts）
-        'background/service-worker': resolve(__dirname, 'src/background/service-worker.ts'),
-        'content/registration': resolve(__dirname, 'src/content/registration.ts'),
-        'content/injector': resolve(__dirname, 'src/content/injector.ts'),
-      },
-      output: {
-        // IIFE 形式でバンドルする。
-        // 理由: chrome.scripting.executeScript は ES module 形式のファイルも注入可能だが、
-        // Content Script を ESM として注入するには制約がある（トップレベル await 不可等）。
-        // IIFE 形式にすることで、全てのブラウザ/拡張環境で確実に動作し、
-        // import 文は Vite/Rollup がバンドル時に解決するため実行時には不要。
-        // Side Panel は HTML エントリポイント経由のため、この設定は JS エントリに適用される。
-        format: 'iife',
-        entryFileNames: '[name].js',
-        chunkFileNames: 'chunks/[name].js',
-        assetFileNames: 'assets/[name].[ext]',
-      },
-    },
-    emptyOutDir: true,
-  },
-  plugins: [
-    viteStaticCopy({
-      targets: [
-        { src: 'src/manifest.json', dest: '.' },
-        { src: 'src/assets/*', dest: 'assets' },
-      ],
-    }),
-  ],
-});
+**ビルドコマンド:**
+```bash
+vite build --config vite.config.sidepanel.ts && node build-scripts.ts
 ```
+
+**`vite.config.sidepanel.ts`（Side Panel 用 ES モジュールビルド）:**
+Side Panel の HTML エントリポイントをビルドする。`sidepanel.html` 内の `<script>` / `<link>` パスが Vite によって自動解決される。
+
+**`build-scripts.ts`（Content Script / Service Worker 用 IIFE ビルド）:**
+Background Service Worker と Content Script（registration.ts, injector.ts）を IIFE 形式でバンドルする。`chrome.scripting.executeScript` での注入に対応するため、全ての `import` をビルド時に解決し、単一の自己完結した JS ファイルとして出力する。
 
 **ビルド構成の設計判断:**
 
 - `sidepanel.html` は Vite の HTML エントリポイントとして扱う。これにより `<script src="./sidepanel.ts">` や `<link href="./sidepanel.css">` のパスが Vite によってビルド後のパスに自動変換される。手動で `.js` パスを書く必要がなくなる。
-- `manifest.json` と `assets/` は `vite-plugin-static-copy` でビルド出力にコピーする。manifest.json は Vite のビルドパイプラインの対象外のため、静的コピーが最も単純で確実。
-- Content Script の CSS（`registration.css`）は TypeScript から `import './registration.css'` で読み込み、Vite が JS バンドルにインライン化する。`chrome.scripting.insertCSS` は使わない。理由: 単一ファイル注入で完結でき、Background 側の注入ロジックが簡素化されるため。
-- **Rollup 出力形式は `iife`（即時実行関数）を明示的に指定する。** 理由: Content Script は `chrome.scripting.executeScript` で注入されるが、ES module 形式にはトップレベル `import` が実行時に解決不能になる等の制約がある。IIFE 形式ならば Vite/Rollup がビルド時に全ての `import` を解決・バンドルし、単一の自己完結した JS ファイルとして出力される。`registration.ts` の IIFE パターンとも整合する。
+- `manifest.json` と `assets/` は静的コピーでビルド出力に含める。manifest.json は Vite のビルドパイプラインの対象外のため、静的コピーが最も単純で確実。
+- Content Script の CSS（`registration.css`）は TypeScript から `import './registration.css'` で読み込み、ビルド時に JS バンドルにインライン化する。`chrome.scripting.insertCSS` は使わない。理由: 単一ファイル注入で完結でき、Background 側の注入ロジックが簡素化されるため。
+- **Content Script / Service Worker の出力形式は `iife`（即時実行関数）を明示的に指定する。** 理由: Content Script は `chrome.scripting.executeScript` で注入されるが、ES module 形式にはトップレベル `import` が実行時に解決不能になる等の制約がある。IIFE 形式ならばビルド時に全ての `import` を解決・バンドルし、単一の自己完結した JS ファイルとして出力される。`registration.ts` の IIFE パターンとも整合する。
 - `sidepanel.html` の出力パスは Vite がソースファイルの `src/` からの相対パスを維持するため、`dist/sidepanel/sidepanel.html` に出力される。`manifest.json` の `"default_path": "sidepanel/sidepanel.html"` と整合する。Phase 1 の確認ポイントで実ビルドによる検証を行う。
 
 ### 1.3 依存パッケージ一覧
@@ -203,7 +169,7 @@ export default defineConfig({
 export type InputKind = 'textarea' | 'input_text' | 'contenteditable' | 'unknown';
 
 /** 送信方式 */
-export type SubmitMode = 'enter' | 'button';
+export type SubmitMode = 'enter' | 'button' | 'auto';
 
 /** 入力欄の特定情報 */
 export interface InputConfig {
@@ -442,6 +408,9 @@ export const Actions = {
 
   // Background -> Content Script (injector)
   INJECT_AND_SEND: 'INJECT_AND_SEND',
+  SUBMIT_ONLY: 'SUBMIT_ONLY',
+  BROADCAST_CLEAR: 'BROADCAST_CLEAR',
+  CLEAR_INPUT: 'CLEAR_INPUT',
 } as const;
 
 export type ActionType = typeof Actions[keyof typeof Actions];
@@ -1324,6 +1293,23 @@ function submitByEnter(element: Element): void {
     | 3秒後 sendState = READY    |                              |
 ```
 
+### 4.2.1 2段階送信ワークフロー（反映→確認→送信）
+
+基本の送信フロー（4.2）に加え、「反映→確認→送信」の2段階ワークフローをサポートする。
+
+**ワークフロー:**
+1. **反映フェーズ（BROADCAST_SEND）**: テキストを各タブの入力欄に反映する（送信はしない）
+2. **確認フェーズ**: ユーザーが各タブの入力欄を目視で確認する
+3. **送信フェーズ（SUBMIT_ONLY）**: 確認後、反映済みのテキストを送信する
+
+**追加アクション:**
+- `SUBMIT_ONLY`: 反映済みテキストの送信のみを実行する（テキスト反映はスキップ）
+- `BROADCAST_CLEAR`: 全対象タブの入力欄をクリアする（反映取り消し用）
+- `CLEAR_INPUT`: 単一タブの入力欄をクリアする
+
+**SubmitMode `'auto'` の動作:**
+`SubmitMode` に `'auto'` が追加されている。`auto` モードでは、登録時に検出された送信方法（Enter またはボタン）を自動判定して送信する。明示的に `'enter'` / `'button'` を指定した場合はその方法で送信する。
+
 ### 4.3 メッセージ一覧
 
 | アクション名 | 送信元 | 送信先 | ペイロード | レスポンス |
@@ -1337,6 +1323,9 @@ function submitByEnter(element: Element): void {
 | `DELETE_PROFILE` | Side Panel | Background | `{ profileId: string }` | `{ success: boolean }` |
 | `REGISTRATION_COMPLETE` | Content Script (reg) | Background | `{ url, input, submit, label }` | `{ success: boolean }` |
 | `INJECT_AND_SEND` | Background | Content Script (inj) | `{ text, input, submit }` | `{ ok: boolean, error?: string }` |
+| `SUBMIT_ONLY` | Background | Content Script (inj) | `{ input, submit }` | `{ ok: boolean, error?: string }` |
+| `BROADCAST_CLEAR` | Side Panel | Background | `{ targetProfileIds: string[] }` | `BroadcastSendResponse` |
+| `CLEAR_INPUT` | Background | Content Script (inj) | `{ input }` | `{ ok: boolean, error?: string }` |
 
 **廃止されたメッセージ:**
 - ~~`ENTER_REGISTRATION_MODE`~~: IIFE 即時実行方式への変更に伴い廃止。Content Script は注入と同時に実行されるため、別途の起動メッセージは不要。
@@ -1353,7 +1342,7 @@ function submitByEnter(element: Element): void {
 **ステップ:**
 1. `package.json` を作成し、依存パッケージをインストール（`vite-plugin-static-copy` を含む）
 2. `tsconfig.json` を作成
-3. `vite.config.ts` を作成（HTML + JS マルチエントリ構成 + static copy）
+3. `vite.config.sidepanel.ts` + `build-scripts.ts` を作成（2段ビルド構成）
 4. `src/manifest.json` を作成
 5. `src/types/` 以下の全型定義ファイルを作成
 6. `src/shared/constants.ts` を作成（`Actions` 定数、`RegistrationState`、`SendState` を含む）

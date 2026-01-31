@@ -13,11 +13,32 @@
       <button id="btn-refresh" title="タブ一覧を更新">&#x21BB; 更新</button>
     </header>
     <section id="tab-list-section">
-      <h2>送信対象</h2>
+      <div id="tab-list-header">
+        <h2>送信対象</h2>
+        <label id="select-all-label">
+          <input type="checkbox" id="select-all-checkbox">
+          <span>全選択</span>
+        </label>
+      </div>
       <div id="tab-list"></div>
     </section>
+    <section id="key-settings-section">
+      <h2>送信キー設定</h2>
+      <div id="default-key-display">
+        <span id="default-key-label">未設定（autoモード）</span>
+        <button id="btn-change-default-key" type="button">変更</button>
+      </div>
+      <div id="default-key-capture" style="display:none;">
+        <div class="key-capture-prompt">キーを押してください...</div>
+        <div class="key-capture-display" id="default-key-captured"></div>
+        <div class="key-capture-actions">
+          <button id="btn-save-default-key" type="button" disabled>保存</button>
+          <button id="btn-cancel-default-key" type="button">キャンセル</button>
+        </div>
+      </div>
+    </section>
     <section id="input-section">
-      <input type="text" id="message-input" placeholder="メッセージを入力..." autocomplete="off" />
+      <textarea id="message-input" placeholder="メッセージを入力..." autocomplete="off" rows="6"></textarea>
       <div id="action-buttons">
         <button id="btn-clear" type="button">クリア</button>
         <button id="btn-reflect" type="button">反映</button>

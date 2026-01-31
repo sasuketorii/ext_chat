@@ -1,5 +1,13 @@
 export type InputKind = 'textarea' | 'input_text' | 'contenteditable' | 'unknown';
-export type SubmitMode = 'enter' | 'button';
+export type SubmitMode = 'enter' | 'button' | 'auto' | 'key-combo';
+
+export interface KeyCombo {
+  key: string;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+}
 
 export interface InputConfig {
   primarySelector: string;
@@ -10,6 +18,7 @@ export interface InputConfig {
 export interface SubmitConfig {
   mode: SubmitMode;
   buttonSelector?: string;
+  keyCombo?: KeyCombo;
 }
 
 export type UrlMatchType = 'prefix' | 'glob';

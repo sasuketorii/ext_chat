@@ -207,3 +207,48 @@ describe('verifySelector', () => {
     expect(verifySelector('[[[invalid')).toBeNull();
   });
 });
+
+describe('verifySelector with expectedElement', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('returns element when selector matches expected element', () => {
+    const div = document.createElement('div');
+    div.id = 'verify-test';
+    document.body.appendChild(div);
+
+    const result = verifySelector('#verify-test', div);
+    expect(result).toBe(div);
+
+    div.remove();
+  });
+
+  it('returns null when selector matches different element', () => {
+    const div1 = document.createElement('div');
+    div1.id = 'verify-mismatch';
+    document.body.appendChild(div1);
+
+    const div2 = document.createElement('div');
+
+    const result = verifySelector('#verify-mismatch', div2);
+    expect(result).toBeNull();
+
+    div1.remove();
+  });
+
+  it('returns null when selector matches multiple elements', () => {
+    const div1 = document.createElement('div');
+    div1.className = 'multi-match';
+    const div2 = document.createElement('div');
+    div2.className = 'multi-match';
+    document.body.appendChild(div1);
+    document.body.appendChild(div2);
+
+    const result = verifySelector('.multi-match');
+    expect(result).toBeNull();
+
+    div1.remove();
+    div2.remove();
+  });
+});
